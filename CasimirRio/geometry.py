@@ -279,54 +279,114 @@ class SphereSphere:
             TEmag = np.exp(ln_TEmag)
         return [(TEsgn*TEmag).sum(axis=-1), (TMsgn*TMmag).sum(axis=-1)]
 
-    def blockmatrices(self, m, matsubaras):
-        """Returns a list of matrices of dimension 
-           (len(matsubaras), (lmax-max(m-1,0),lmax-max(m-1,0))
-           which correspond to the entries of the round-trip matrix 
-           M in the subspace of lz = m: M(m) = [[M_EE, MEM],[M_ME, M_MM]],
-           for a numpy array of matsubara wavenumbers.
-
-        """
+        def blockmatrices(self, m, matsubaras):
+        """Berechnet [mEE, mEM, mME, mMM] ohne 4D-Tensoren via BLAS Matrixprodukt (@)."""
         k0_evaluation = False
         if matsubaras[0] == 0:
             k0_evaluation = True
             matsubaras = matsubaras[1:]
+
         MieA, MieB, V = self.roundTrip_elements(m, matsubaras)
-        V[4] = V[4][..., np.newaxis]
-        dct = {"aTE": MieA[0], "V0": V[0], "bTE": MieB[0], "V1": V[1],
-               "aTM": MieA[1], "V2": V[2], "bTM": MieB[1], "V3": V[3],
-               "V4": V[4].transpose(0, 1, 3, 2),
-               "V4t": V[4].transpose(0, 3, 1, 2), "a2": MieA[2],
-               "b2": MieB[2], "V01": 1, "V23": 1, "V03": 1, "V21": 1}
-        log_skalierung = ne.evaluate("a2+b2+V4+V4t", dct)
-        skal = dynamic_scaling(log_skalierung)
-        dct["skal"] = skal
+        # Shapes nach roundTrip_elements:
+        # MieA[0], MieA[1], MieA[2]: (nk, l1_len, 1, 1) -> 2D (nk, l1_len)
+        # MieB[0], MieB[1], MieB[2]: (nk, 1, 1, lss_len) -> 2D (nk, lss_len)
+        # V[0], V[2]: (nk, l1_len, 1, lss_len) -> 3D (nk, l1_len, lss_len)
+        # V[1], V[3]: (nk, 1, l2_len, lss_len) -> 3D (nk, l2_len, lss_len)
+        # V[4]: (nk, l1_len, lss_len)
+
         if self.forceFlag:
-            if m == 0:
-                V83 = 0
-                V72 = 0
-            else:
-                V83 = V[8]/V[3]
-                V72 = V[7]/V[2]
-            dct["V01"] = V[5]/V[0] + V[6]/V[1]
+            # Bestehender numexpr-Pfad für forceFlag=1
+            V[4] = V[4][..., np.newaxis]
+            dct = {"aTE": MieA[0], "V0": V[0], "bTE": MieB[0], "V1": V[1],
+                   "aTM": MieA[1], "V2": V[2], "bTM": MieB[1], "V3": V[3],
+                   "V4": V[4].transpose(0, 1, 3, 2),
+                   "V4t": V[4].transpose(0, 3, 1, 2), "a2": MieA[2],
+                   "b2": MieB[2], "V01": 1, "V23": 1, "V03": 1, "V21": 1}
+            log_skalierung = ne.evaluate("a2+b2+V4+V4t", dct)
+            dct["skal"] = dynamic_scaling(log_skalierung)
+            V83 = 0 if m == 0 else V[8] / V[3]
+            V72 = 0 if m == 0 else V[7] / V[2]
+            dct["V01"] = V[5] / V[0] + V[6] / V[1]
             dct["V23"] = V72 + V83
-            dct["V03"] = V[5]/V[0] + V83
-        mEE = ne.evaluate("skal * aTE*(V0*bTE*V1*V01\
-                                       + V2*bTM*V3*V23)", dct).sum(axis=3)
-        mEM = ne.evaluate("skal * aTE*(V0*bTE*V3*V03\
-                                       + V2*bTM*V1*V21)", dct).sum(axis=3)
-        mME = ne.evaluate("skal * aTM*(V2*bTE*V1*V21\
-                                       + V0*bTM*V3*V03)", dct).sum(axis=3)
-        mMM = ne.evaluate("skal * aTM*(V2*bTE*V3*V23\
-                                       + V0*bTM*V1*V01)", dct).sum(axis=3)
+            dct["V03"] = V[5] / V[0] + V83
+            mEE = ne.evaluate("skal * aTE*(V0*bTE*V1*V01 + V2*bTM*V3*V23)", dct).sum(axis=3)
+            mEM = ne.evaluate("skal * aTE*(V0*bTE*V3*V03 + V2*bTM*V1*V21)", dct).sum(axis=3)
+            mME = ne.evaluate("skal * aTM*(V2*bTE*V1*V21 + V0*bTM*V3*V03)", dct).sum(axis=3)
+            mMM = ne.evaluate("skal * aTM*(V2*bTE*V3*V23 + V0*bTM*V1*V01)", dct).sum(axis=3)
+        else:
+            # 3D-Matrixprodukt-Pfad: O(nk * lmax^2) Speicher & BLAS dgemm Geschwindigkeit!
+            aTE = MieA[0][:, :, 0]        # (nk, l1_len, 1)
+            aTM = MieA[1][:, :, 0]        # (nk, l1_len, 1)
+            a2  = MieA[2][:, :, 0]        # (nk, l1_len, 1)
+
+            bTE = MieB[0][:, 0, :]        # (nk, 1, lss_len)
+            bTM = MieB[1][:, 0, :]        # (nk, 1, lss_len)
+            b2  = MieB[2][:, 0, :]        # (nk, 1, lss_len)
+
+            V0 = V[0][:, :, 0, :]         # (nk, l1_len, lss_len)
+            V2 = V[2][:, :, 0, :]         # (nk, l1_len, lss_len)
+            V1_T = V[1][:, 0, :, :].transpose(0, 2, 1)  # (nk, lss_len, l2_len)
+            V3_T = V[3][:, 0, :, :].transpose(0, 2, 1)  # (nk, lss_len, l2_len)
+            V4 = V[4]                     # (nk, l1_len, lss_len)
+
+            nk, l1_len, lss_len = V0.shape
+            l2_len = V1_T.shape[2]
+
+            # Berechne K(k) aus single_k_scale exakt ohne 4D-Array:
+            # log_M(k, l1, l2, lss) = a2(k,l1) + b2(k,lss) + V4(k,l1,lss) + V4(k,l2,lss)
+            S1_base = a2 + b2 + V4        # (nk, l1_len, lss_len)
+            S2_base = V4.transpose(0, 2, 1)  # (nk, lss_len, l2_len)
+
+            if l1_len > 1:
+                l_idx1 = np.arange(1, l1_len + 1, dtype=np.float64)[np.newaxis, :, np.newaxis]
+                l_idx2 = np.arange(1, l2_len + 1, dtype=np.float64)[np.newaxis, np.newaxis, :]
+                fak = 1.0 / (l1_len - 1)
+                K1 = np.empty((nk, l1_len, 1), dtype=np.float64)
+                K2 = np.empty((nk, 1, l2_len), dtype=np.float64)
+                for ik in range(nk):
+                    # Zeilen l1=0 und l1=-1 der unskalierten Log-Matrix
+                    row0 = S1_base[ik, 0:1, :] + S2_base[ik, :, :].T   # (l2_len, lss_len)
+                    row_last = S1_base[ik, -1:, :] + S2_base[ik, :, :].T
+                    order = row_last[0].argmax()
+                    A_val = row0[0, order]
+                    B_val = row0[-1, order]
+                    C_val = row_last[0, order]
+                    slope = abs(A_val - max(B_val, C_val)) * fak
+                    if C_val > B_val:
+                        slope = -slope
+                    K1[ik, :, 0] = slope * np.arange(1, l1_len + 1, dtype=np.float64)
+                    K2[ik, 0, :] = -slope * np.arange(1, l2_len + 1, dtype=np.float64)
+
+                skal1 = np.exp(S1_base + K1)
+                skal2 = np.exp(S2_base + K2)
+            else:
+                skal1 = np.exp(S1_base)
+                skal2 = np.exp(S2_base)
+
+            # Linke Faktoren (nk, l1_len, lss_len) und Rechte Faktoren (nk, lss_len, l2_len)
+            L_EE_0 = skal1 * aTE * V0 * bTE
+            L_EE_2 = skal1 * aTE * V2 * bTM
+            L_EM_0 = skal1 * aTM * V2 * bTE
+            L_EM_2 = skal1 * aTM * V0 * bTM
+
+            R_1 = V1_T * skal2
+            R_3 = V3_T * skal2
+
+            # 4 hochoptimierte BLAS-Matrixmultiplikationen statt 4D-Tensor-Summen!
+            mEE = (L_EE_0 @ R_1) + (L_EE_2 @ R_3)
+            mEM = (L_EE_0 @ R_3) + (L_EE_2 @ R_1)
+            mME = (L_EM_0 @ R_1) + (L_EM_2 @ R_3)
+            mMM = (L_EM_0 @ R_3) + (L_EM_2 @ R_1)
+
         if k0_evaluation:
             mEE_k0, mMM_k0 = self.blockmatrices_k0(m)
-            mEE_k0, mMM_k0 = mEE_k0[np.newaxis,...], mMM_k0[np.newaxis,...]
-            mEM_k0 = np.zeros(mEE_k0.shape)
-            mEE = np.append(mEE_k0, mEE, axis=0)
-            mEM = np.append(mEM_k0, mEM, axis=0)
-            mME = np.append(mEM_k0, mME, axis=0)
-            mMM = np.append(mMM_k0, mMM, axis=0)
+            mEE_k0 = mEE_k0[np.newaxis, ...]
+            mMM_k0 = mMM_k0[np.newaxis, ...]
+            mEM_k0 = np.zeros_like(mEE_k0)
+            mEE = np.concatenate((mEE_k0, mEE), axis=0)
+            mEM = np.concatenate((mEM_k0, mEM), axis=0)
+            mME = np.concatenate((mEM_k0, mME), axis=0)
+            mMM = np.concatenate((mMM_k0, mMM), axis=0)
 
         return [mEE, mEM, mME, mMM]
 
