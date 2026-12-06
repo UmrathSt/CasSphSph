@@ -1,0 +1,40 @@
+import sys
+from setuptools import setup, Extension
+from Cython.Build import cythonize
+import numpy as np
+
+if sys.platform.startswith("win"):
+    extra_compile_args = ["/O2", "/openmp"]
+    extra_link_args = []
+else:
+    extra_compile_args = ["-O3", "-march=native", "-fopenmp"]
+    extra_link_args = ["-fopenmp"]
+
+extensions = [
+    Extension(
+        "cython_bessel",
+        sources=["cython_bessel.pyx"],
+        include_dirs=[np.get_include()],
+        extra_compile_args=extra_compile_args,
+        extra_link_args=extra_link_args,
+    ),
+    Extension(
+        "cython_trans",
+        sources=["cython_trans.pyx"],
+        include_dirs=[np.get_include()],
+        extra_compile_args=extra_compile_args,
+        extra_link_args=extra_link_args,
+    ),
+    Extension(
+        "cython_gaunt",
+        sources=["cython_gaunt.pyx"],
+        include_dirs=[np.get_include()],
+        extra_compile_args=extra_compile_args,
+        extra_link_args=extra_link_args,
+    ),
+]
+
+setup(
+    name="CasimirRio_fast",
+    ext_modules=cythonize(extensions, compiler_directives={"language_level": "3"}),
+)
