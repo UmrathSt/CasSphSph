@@ -11,7 +11,7 @@ from translation import translation
 from scattering import scattering, coated_miescattering
 from stratified_sphere_scattering import StratifiedMieScattering as strat_scat
 import numexpr as ne
-from matrix_balancing import balance
+from matrix_balancing import balance, balance_batch
 
 
 
@@ -840,18 +840,13 @@ def trace_dot_3d(m1, m2):
     idy = np.identity(sh[1])[np.newaxis, :, :]
     return np.einsum("ijk, ikj -> i", inv_3d_blockmatrix(idy-m1), m2)
 
-def balanced_slogdet(matrix, conv = 0.9):
-    """ returns the log det of the matrix
-        after balancing the matrix with a diagonal matrix
-
-    """
-    sh = matrix.shape
-    assert len(sh) == 3
-    assert sh[1] == sh[2]
-    eins = np.eye(sh[1])
-    balancedM = np.array([balance(eins-matrix[i,:,:], conv) for i in 
-                        range(sh[0])])
-    return np.linalg.slogdet(balancedM)[1]
+def balanced_slogdet(matrix, conv=0.9):
+    nk, n, _ = matrix.shape
+    lhs = -np.ascontiguousarray(matrix, dtype=np.float64)
+    idx = np.arange(n)
+    lhs[:, idx, idx] += 1.0
+    balance_batch(lhs, conv)
+    return np.linalg.slogdet(lhs)[1]
 
 def single_k_scale(M):
     """balances in a trace-invariant manner a given matrix where the maximum
